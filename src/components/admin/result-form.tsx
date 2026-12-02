@@ -32,6 +32,8 @@ interface Row {
 }
 
 const SQUAD_SIZES = [2, 3, 4, 5, 6, 7, 8];
+const key = (side: 0 | 1, playerId: string) => `${side}:${playerId}`;
+const other = (i: 0 | 1): 0 | 1 => (i === 0 ? 1 : 0);
 
 export function ResultForm({
   gameId,
@@ -68,39 +70,47 @@ export function ResultForm({
   const [potm, setPotm] = useState<string | null>(initial.potm_player_id);
   const [potmTouched, setPotmTouched] = useState(!!initial.potm_player_id);
   const [extra, setExtra] = useState<[SidePlayer[], SidePlayer[]]>([[], []]);
+  // Keyed by side + player: a player traded mid-season can be on both lists, but plays for one side.
   const [rows, setRows] = useState<Record<string, Row>>(() => {
     const out: Record<string, Row> = {};
-    for (const side of sides) {
+    sides.forEach((side, i) => {
       for (const p of side.players) {
         const s = side.stats[p.id];
-        out[p.id] = { played: !!s, kills: s ? String(s.kills) : "", revives: s ? String(s.revives) : "" };
+        out[key(i as 0 | 1, p.id)] = { played: !!s, kills: s ? String(s.kills) : "", revives: s ? String(s.revives) : "" };
       }
-    }
+    });
     return out;
   });
+  const row = (i: 0 | 1, id: string) => rows[key(i, id)];
 
   const map = maps.find((m) => m.id === mapId);
   const a = roundsA === "" ? null : Number(roundsA);
   const b = roundsB === "" ? null : Number(roundsB);
   const winnerSide = a != null && b != null && a !== b ? (a > b ? 0 : 1) : null;
   const sidePlayers = (i: 0 | 1) => [...sides[i].players, ...extra[i]];
-  const playedCount = (i: 0 | 1) => sidePlayers(i).filter((p) => rows[p.id]?.played).length;
+  const playedCount = (i: 0 | 1) => sidePlayers(i).filter((p) => row(i, p.id)?.played).length;
   const listed = new Set([...sidePlayers(0), ...sidePlayers(1)].map((p) => p.id));
 
-  const score = (id: string) => {
-    const r = rows[id];
+  const score = (i: 0 | 1, id: string) => {
+    const r = row(i, id);
     return (Number(r?.kills) || 0) * weights.kill + (Number(r?.revives) || 0) * weights.revive;
   };
   const suggested =
     winnerSide == null
       ? null
       : (sidePlayers(winnerSide)
-          .filter((p) => rows[p.id]?.played)
-          .sort((x, y) => score(y.id) - score(x.id) || (Number(rows[y.id].kills) || 0) - (Number(rows[x.id].kills) || 0))[0]?.id ?? null);
+          .filter((p) => row(winnerSide, p.id)?.played)
+          .sort(
+            (x, y) =>
+              score(winnerSide, y.id) - score(winnerSide, x.id) || (Number(row(winnerSide, y.id).kills) || 0) - (Number(row(winnerSide, x.id).kills) || 0),
+          )[0]?.id ?? null);
   const potmValue = potmTouched ? potm : suggested;
 
-  const update = (id: string, patch: Partial<Row>) =>
-    setRows((r) => ({ ...r, [id]: { ...(r[id] ?? { played: false, kills: "", revives: "" }), ...patch } }));
+  const update = (i: 0 | 1, id: string, patch: Partial<Row>) =>
+    setRows((r) => {
+      const k = key(i, id);
+      return { ...r, [k]: { ...(r[k] ?? { played: false, kills: "", revives: "" }), ...patch } };
+    });
 
   const problems: string[] = [];
   if (!map) problems.push("Pick the map.");
@@ -111,6 +121,9 @@ export function ResultForm({
     const c = playedCount(i);
     if (c !== squad) problems.push(`${sides[i].tag}: ${c}/${squad} players ticked.`);
   }
+  for (const p of sidePlayers(0)) {
+    if (row(0, p.id)?.played && row(1, p.id)?.played) problems.push(`${p.ign} is ticked for both teams. Untick one.`);
+  }
 
   const submit = () => {
     if (problems.length) {
@@ -119,12 +132,12 @@ export function ResultForm({
     }
     const stats = ([0, 1] as const).flatMap((i) =>
       sidePlayers(i)
-        .filter((p) => rows[p.id]?.played)
+        .filter((p) => row(i, p.id)?.played)
         .map((p) => ({
           player_id: p.id,
           team_id: sides[i].teamId,
-          kills: Number(rows[p.id].kills) || 0,
-          revives: Number(rows[p.id].revives) || 0,
+          kills: Number(row(i, p.id).kills) || 0,
+          revives: Number(row(i, p.id).revives) || 0,
         })),
     );
     start(async () => {
@@ -207,7 +220,7 @@ export function ResultForm({
           const side = sides[i];
           const count = playedCount(i);
           const available = allPlayers.filter((p) => !listed.has(p.id));
-          const totalKills = sidePlayers(i).reduce((acc, p) => acc + (rows[p.id]?.played ? Number(rows[p.id].kills) || 0 : 0), 0);
+          const totalKills = sidePlayers(i).reduce((acc, p) => acc + (row(i, p.id)?.played ? Number(row(i, p.id).kills) || 0 : 0), 0);
           return (
             <section key={side.teamId} className={cn("rounded-xl border bg-card", winnerSide === i && "border-win/50")}>
               <div className="flex items-center gap-2 border-b px-4 py-3">
@@ -228,23 +241,35 @@ export function ResultForm({
                 </thead>
                 <tbody>
                   {sidePlayers(i).map((p) => {
-                    const r = rows[p.id] ?? { played: false, kills: "", revives: "" };
+                    const r = row(i, p.id) ?? { played: false, kills: "", revives: "" };
+                    // Ticked for the other team (e.g. traded mid-season): one player, one side per game.
+                    const elsewhere = !r.played && !!row(other(i), p.id)?.played;
                     return (
-                      <tr key={p.id} className={cn("border-b last:border-0", !r.played && "opacity-60")}>
+                      <tr key={p.id} className={cn("border-b last:border-0", !r.played && "opacity-60", elsewhere && "opacity-35")}>
                         <td className="px-4 py-1.5">
-                          <Checkbox checked={r.played} onCheckedChange={(v) => update(p.id, { played: v === true })} aria-label={`${p.ign} played`} />
+                          <Checkbox
+                            checked={r.played}
+                            disabled={elsewhere}
+                            onCheckedChange={(v) => update(i, p.id, { played: v === true })}
+                            aria-label={`${p.ign} played for ${side.tag}`}
+                          />
                         </td>
                         <td className="px-2 py-1.5">
                           <span className="font-medium">{p.ign}</span>
-                          {p.note && <span className="ml-2 text-[11px] text-muted-foreground">{p.note}</span>}
-                          {isOfficial && potmValue === p.id && <Trophy className="ml-1 inline size-3.5 text-primary" />}
+                          {elsewhere ? (
+                            <span className="ml-2 text-[11px] font-medium text-muted-foreground">playing for {sides[other(i)].tag}</span>
+                          ) : (
+                            p.note && <span className="ml-2 text-[11px] text-muted-foreground">{p.note}</span>
+                          )}
+                          {isOfficial && r.played && potmValue === p.id && <Trophy className="ml-1 inline size-3.5 text-primary" />}
                         </td>
                         <td className="px-2 py-1.5">
                           <Input
                             inputMode="numeric"
                             value={r.kills}
                             placeholder="0"
-                            onChange={(e) => update(p.id, { kills: e.target.value.replace(/\D/g, ""), played: true })}
+                            disabled={elsewhere}
+                            onChange={(e) => update(i, p.id, { kills: e.target.value.replace(/\D/g, ""), played: true })}
                             className="h-8 text-center"
                           />
                         </td>
@@ -253,7 +278,8 @@ export function ResultForm({
                             inputMode="numeric"
                             value={r.revives}
                             placeholder="0"
-                            onChange={(e) => update(p.id, { revives: e.target.value.replace(/\D/g, ""), played: true })}
+                            disabled={elsewhere}
+                            onChange={(e) => update(i, p.id, { revives: e.target.value.replace(/\D/g, ""), played: true })}
                             className="h-8 text-center"
                           />
                         </td>
@@ -275,7 +301,7 @@ export function ResultForm({
                       next[i].push({ ...p, note: "stand-in" });
                       return next;
                     });
-                    update(p.id, { played: true });
+                    update(i, p.id, { played: true });
                   }}
                 >
                   <option value="">Add a stand-in (not on this roster)…</option>
@@ -305,10 +331,10 @@ export function ResultForm({
               <option value="">None</option>
               {([0, 1] as const).flatMap((i) =>
                 sidePlayers(i)
-                  .filter((p) => rows[p.id]?.played)
+                  .filter((p) => row(i, p.id)?.played)
                   .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.ign} ({sides[i].tag}) · {score(p.id)} pts
+                    <option key={`${i}:${p.id}`} value={p.id}>
+                      {p.ign} ({sides[i].tag}) · {score(i, p.id)} pts
                     </option>
                   )),
               )}

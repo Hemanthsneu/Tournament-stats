@@ -317,6 +317,12 @@ export interface StandingRow {
 
 const EPS = 1e-9;
 
+/** What standings need from a game. A GameView fits; so does a hypothetical result. */
+export type StandingGame = Pick<
+  GameView,
+  "completed" | "teamA" | "teamB" | "winnerId" | "loserId" | "killsA" | "killsB" | "revivesA" | "revivesB"
+> & { game: Pick<Game, "team_a_rounds" | "team_b_rounds"> };
+
 /**
  * Ranks teams from a set of games (e.g. a season's official league games, or its practice games).
  * Scheduled games with both teams known count toward `remaining` for qualification maths.
@@ -324,7 +330,7 @@ const EPS = 1e-9;
 export function computeStandings(
   season: Season,
   teams: Team[],
-  games: GameView[],
+  games: StandingGame[],
   opts: { playoffSpots?: number } = {},
 ): StandingRow[] {
   const rows = new Map<string, StandingRow>();

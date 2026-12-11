@@ -1,8 +1,10 @@
 import { EmptyState, PageHeader, SectionTitle } from "@/components/page-header";
+import { RaceLab } from "@/components/race-lab";
 import { StandingsLegend, StandingsTable } from "@/components/standings-table";
 import { TeamLink } from "@/components/team";
 import { loadSeason } from "@/lib/data";
-import { isLeagueComplete, leagueStandings, standingsMovement } from "@/lib/engine/league";
+import { filterGames, isLeagueComplete, leagueStandings, seasonTeams, standingsMovement } from "@/lib/engine/league";
+import type { RaceInput } from "@/lib/engine/scenarios";
 import { playoffFormat, playoffsActive } from "@/lib/playoff-formats";
 import { TIEBREAK_LABELS } from "@/lib/types";
 
@@ -30,6 +32,36 @@ export default async function TablePage({ params }: PageProps<"/s/[season]/table
           ? [["Final", 0, 1]]
           : [["Qualifier 1", 0, 1], ["Eliminator", 2, 3]];
 
+  // The what-if lab: only while league games are left and both teams of each are known.
+  const leagueGames = filterGames(idx, { seasonId: season.id, type: "official", stages: ["league"] });
+  const open = leagueGames.filter((v) => !v.completed);
+  const race: RaceInput | null =
+    !complete && open.length > 0 && anyPlayed && open.every((v) => v.teamA && v.teamB)
+      ? {
+          season,
+          teams: seasonTeams(idx, season.id),
+          qualify: playoffsActive(format, rows.length) ? format.qualify : 0,
+          edge: playoffsActive(format, rows.length) && format.edge ? format.edge.places : null,
+          games: leagueGames
+            .filter((v) => v.teamA && v.teamB)
+            .map((v) => ({
+              id: v.game.id,
+              label: v.label,
+              scheduledAt: v.game.scheduled_at,
+              a: v.teamA!.id,
+              b: v.teamB!.id,
+              totalRounds: v.map?.total_rounds ?? 21,
+              done: v.completed,
+              ra: v.game.team_a_rounds,
+              rb: v.game.team_b_rounds,
+              killsA: v.killsA,
+              killsB: v.killsB,
+              revivesA: v.revivesA,
+              revivesB: v.revivesB,
+            })),
+        }
+      : null;
+
   return (
     <div>
       <PageHeader
@@ -45,8 +77,18 @@ export default async function TablePage({ params }: PageProps<"/s/[season]/table
         <EmptyState title="No teams in this season yet" />
       )}
 
+      {race && (
+        <RaceLab
+          input={race}
+          picture={picture}
+          qualifyLabel={race.qualify ? `Playoffs · top ${race.qualify}` : "League winner"}
+          edgeLabel={race.edge ? (format.edge?.label ?? null) : null}
+          waitNote={format.id === "none" ? "" : "waits for the Eliminator winner"}
+        />
+      )}
+
       <div className="mt-8 grid gap-6 md:grid-cols-2">
-        {picture.length > 0 && anyPlayed && (
+        {picture.length > 0 && anyPlayed && !race && (
           <div className="rounded-xl border bg-card p-5">
             <SectionTitle>{complete ? "Playoff line-up" : "Playoff picture if the league ended today"}</SectionTitle>
             <div className="space-y-3 text-sm">

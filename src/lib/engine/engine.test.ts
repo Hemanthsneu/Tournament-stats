@@ -17,6 +17,7 @@ import { playerCareer, playerLeaderboard, rankBy, suggestPotm } from "./players"
 import { carryJobs, clutchPlayers, matchStories, teamStories } from "./insights";
 import { playerHonoursMap, seasonHonours } from "./honours";
 import { scoutReport } from "./profile";
+import { defaultScore, marginBands, pickFor, projectTable, raceOutlook, scoreOptions, type RaceGame, type RaceInput } from "./scenarios";
 import { dateShare, squadCoverage } from "../availability";
 import { buildSampleData } from "../sample-data";
 import { PLAYOFF_FORMATS, type PlayoffFormat } from "../playoff-formats";
@@ -617,6 +618,85 @@ describe("availability cover", () => {
       [true, false],
       [false, true],
       [false, false],
+    ]);
+  });
+});
+
+describe("what-if scenarios", () => {
+  const teams: Team[] = ["A", "B", "C", "D"].map((n) => ({ id: n, name: n, tag: n, logo_url: null }));
+  let n = 0;
+  const rg = (a: string, b: string, ra: number | null = null, rb: number | null = null, total = 19): RaceGame => ({
+    id: `r${++n}`,
+    label: `Match ${n}`,
+    scheduledAt: null,
+    a,
+    b,
+    totalRounds: total,
+    done: ra != null,
+    ra,
+    rb,
+    killsA: 0,
+    killsB: 0,
+    revivesA: 0,
+    revivesB: 0,
+  });
+  // A 4 pts, B 2, C 2, D 0 with A–D and B–C still to play. Top 3 qualify, 1st straight to the Final.
+  const input: RaceInput = {
+    season,
+    teams,
+    qualify: 3,
+    edge: 1,
+    games: [rg("A", "B", 11, 8), rg("A", "C", 11, 8), rg("B", "D", 11, 8), rg("C", "D", 11, 8), rg("A", "D"), rg("B", "C")],
+  };
+  const ad = input.games[4];
+  const bc = input.games[5];
+
+  it("score options use every round, closest first", () => {
+    expect(scoreOptions(19)[0]).toEqual([10, 9]);
+    expect(scoreOptions(19).at(-1)).toEqual([19, 0]);
+    expect(defaultScore(19)).toEqual([11, 8]);
+    expect(defaultScore(21)).toEqual([12, 9]);
+    expect(pickFor(bc, "C")).toEqual({ ra: 8, rb: 11 });
+  });
+
+  it("projects the table from picked results and keeps the rest as remaining", () => {
+    const table = projectTable(input, { [bc.id]: pickFor(bc, "B") });
+    expect(table.map((r) => [r.team.id, r.points])).toEqual([["A", 4], ["B", 4], ["C", 2], ["D", 0]]);
+    expect(table.find((r) => r.team.id === "A")!.remaining).toBe(1);
+  });
+
+  it("tries every outcome: clinched, alive only on a tie-breaker, out", () => {
+    const o = raceOutlook(input, {});
+    expect(o.exact).toBe(true);
+    expect(o.scenarios).toBe(4);
+    const a = o.teams.find((t) => t.teamId === "A")!;
+    expect([a.best, a.worst]).toEqual([1, 2]);
+    expect(a.targets[0]).toMatchObject({ places: 3, clinched: true, chance: 1 });
+    expect(a.targets[1].clinched).toBe(false);
+    const d = o.teams.find((t) => t.teamId === "D")!;
+    expect(d.targets[0].out).toBe(false);
+    expect(d.targets[0].byWins).toEqual([
+      { wins: 0, of: 1, sure: 0, tie: 0, out: 2 },
+      { wins: 1, of: 1, sure: 0, tie: 2, out: 0 },
+    ]);
+    // If C loses to B, C is through when A beats D, and level with D on points when D wins.
+    const c = o.teams.find((t) => t.teamId === "C")!;
+    expect(c.targets[0].byWins[0].hinge).toEqual({ teamId: "A", of: 1, opponents: ["D"], verdicts: ["tie", "sure"] });
+    expect(c.targets[0].byWins[1]).toMatchObject({ sure: 2, tie: 0, out: 0 });
+    // Once D's loss is picked, D is out.
+    const after = raceOutlook(input, { [ad.id]: pickFor(ad, "A") });
+    expect(after.teams.find((t) => t.teamId === "D")!.targets[0].out).toBe(true);
+    expect(after.teams.find((t) => t.teamId === "A")!.targets[1].clinched).toBe(true);
+  });
+
+  it("finds the winning margin where the order flips", () => {
+    // A beat B 15–4 (+11). If B wins the return game, B needs to win by more than 11 rounds to finish above A.
+    const two: RaceInput = { season, teams: teams.slice(0, 2), qualify: 0, edge: null, games: [rg("A", "B", 15, 4), rg("B", "A")] };
+    const g = two.games[1];
+    const bands = marginBands(two, { [g.id]: pickFor(g, "B") }, g.id);
+    expect(bands).toEqual([
+      { from: [10, 9], to: [15, 4], order: ["A", "B"] },
+      { from: [16, 3], to: [19, 0], order: ["B", "A"] },
     ]);
   });
 });
